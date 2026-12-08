@@ -43,6 +43,7 @@ export default function Page() {
   const [daysRecent, setDaysRecent] = useState("");
   const [fanCnt, setFanCnt] = useState("");
   const [suspended, setSuspended] = useState("no");
+  const [eduDone, setEduDone] = useState(false);
 
   const [viewers, setViewers] = useState("");
   const [fansScore, setFansScore] = useState("");
@@ -101,8 +102,9 @@ export default function Page() {
         daysRecent: num(daysRecent),
         fanCnt: num(fanCnt),
         suspended: suspended === "yes",
+        eduDone,
       }),
-    [hoursTotal, daysRecent, fanCnt, suspended]
+    [hoursTotal, daysRecent, fanCnt, suspended, eduDone]
   );
 
   const score = useMemo(
@@ -273,7 +275,7 @@ export default function Page() {
           <h2>
             <span className="num">①</span> 신청 자격 요건
           </h2>
-          <p>4가지를 모두 충족해야 신청 가능합니다 (2026년 6월 완화 기준: 500→100시간, 60→30일).</p>
+          <p>5가지를 모두 충족해야 신청 가능합니다 (2026년 6월 완화 기준: 500→100시간, 60→30일 · 스트리머 교육 이수 조건 추가).</p>
         </div>
         <div className="card">
           <div className="elig-grid">
@@ -299,6 +301,16 @@ export default function Page() {
               <div className="req">기준: 500명 이상 {lookup && <span className="auto-badge">· 자동 조회됨</span>}</div>
               <div className="status">
                 <StatusChip ok={elig.okFans} okText="충족" badText="미충족" />
+              </div>
+            </div>
+            <div className="elig-card">
+              <label>스트리머 교육 이수</label>
+              <div className="checkbox-row">
+                <input type="checkbox" checked={eduDone} onChange={(e) => setEduDone(e.target.checked)} /> 5개 이상 이수함
+              </div>
+              <div className="req">기준: 5개 이상 · 공개 데이터로 확인 불가 · 직접 입력</div>
+              <div className="status">
+                <StatusChip ok={elig.okEdu} okText="충족" badText="미충족" />
               </div>
             </div>
             <div className="elig-card">
@@ -610,6 +622,16 @@ export default function Page() {
           </li>
           <li>
             <span className="confidence ref">참고</span> 구간별 점수표·가산점 배점은 SOOP이 게시한 점수표 자료를 근거로 반영했으며, 세부 수치가 개편되었을 수 있습니다.
+          </li>
+          <li>
+            <span className="confidence fact">확정</span> 스트리머 교육 5개 이상 이수 요건(2026년 추가):{" "}
+            <a href="https://streamer.sooplive.com/star/best" target="_blank" rel="noopener noreferrer">
+              SOOP 스트리머 지원센터
+            </a>{" "}
+            공식 안내 기준
+          </li>
+          <li>
+            <span className="confidence ref">참고</span> 경고 이력에 따른 감점(일반 경고 2건부터 -10점씩 누적, 동일 사유 반복 경고 1건부터 -20점)은 사용자가 제공한 자료를 근거로 한 규칙이며, 경고 입력이 없으면 감점은 0점입니다.
           </li>
         </ul>
         <p>
