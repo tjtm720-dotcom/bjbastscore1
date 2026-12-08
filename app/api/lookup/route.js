@@ -1,3 +1,5 @@
+import https from "node:https";
+
 // API route: GET /api/lookup?id=<soop_bj_id>
 //
 // Pulls PUBLIC, unauthenticated JSON sources at request time:
@@ -42,6 +44,21 @@ const COMMON_HEADERS = {
   Accept: "application/json,text/plain,*/*",
 };
 
+function describeFetchError(err) {
+  // undici/fetch wraps the real low-level reason (ETIMEDOUT, ECONNREFUSED, ENOTFOUND, certificate
+  // errors, ...) in `err.cause`; the top-level message is almost always just "fetch failed".
+  const parts = [];
+  let e = err;
+  let depth = 0;
+  while (e && depth < 4) {
+    const code = e.code ? `[${e.code}] ` : "";
+    parts.push(`${code}${e.message || String(e)}`);
+    e = e.cause;
+    depth += 1;
+  }
+  return parts.join(" <- ");
+}
+
 async function fetchJson(url, { timeoutMs = 8000, headers = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -56,10 +73,69 @@ async function fetchJson(url, { timeoutMs = 8000, headers = {} } = {}) {
       return { ok: false, status: res.status, data: null };
     }
   } catch (err) {
-    return { ok: false, status: 0, data: null, error: String(err && err.message ? err.message : err) };
+    return { ok: false, status: 0, data: null, error: describeFetchError(err) };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Fallback for hosts where Vercel's fetch (undici) fails at the connection/TLS level — uses
+// Node's plain https module instead, which has a different HTTP client implementation and
+// sometimes succeeds where undici's fetch() does not (e.g. certain TLS/ALPN negotiation quirks).
+function nodeHttpsGetJson(url, { timeoutMs = 8000, headers = {} } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    try {
+      const { hostname, pathname, search } = new URL(url);
+      const req = https.get(
+        {
+          hostname,
+          path: pathname + search,
+          headers: { ...COMMON_HEADERS, ...headers },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => {
+            body += chunk;
+          });
+          res.on("end", () => {
+            const status = res.statusCode || 0;
+            if (status < 200 || status >= 300) return finish({ ok: false, status, data: null });
+            try {
+              finish({ ok: true, status, data: JSON.parse(body) });
+            } catch {
+              finish({ ok: false, status, data: null });
+            }
+          });
+        }
+      );
+      req.on("timeout", () => {
+        req.destroy(new Error("timeout"));
+      });
+      req.on("error", (err) => {
+        finish({ ok: false, status: 0, data: null, error: describeFetchError(err) });
+      });
+    } catch (err) {
+      finish({ ok: false, status: 0, data: null, error: describeFetchError(err) });
+    }
+  });
+}
+
+// Tries undici's fetch() first (fast path); if that fails at the network/TLS level (not a plain
+// HTTP error status), retries once via Node's https module as a fallback with a different client
+// implementation. Returns whichever attempt succeeded, tagging which path was used for diagnosis.
+async function fetchJsonWithFallback(url, opts) {
+  const viaFetch = await fetchJson(url, opts);
+  if (viaFetch.ok) return { ...viaFetch, via: "fetch" };
+  const viaHttps = await nodeHttpsGetJson(url, opts);
+  if (viaHttps.ok) return { ...viaHttps, via: "node-https" };
+  return { ...viaFetch, via: "both-failed", fetchError: viaFetch.error, httpsError: viaHttps.error };
 }
 
 // Last N calendar months as {year, month} pairs, most recent first, e.g. N=3 for "최근 3개월".
@@ -163,7 +239,7 @@ async function getPoongTodayAvgConcurrent(id) {
   const months = lastNMonths(3);
   const results = await Promise.all(
     months.map((m) =>
-      fetchJson(POONG_TODAY_URL(id, m.year, m.month), {
+      fetchJsonWithFallback(POONG_TODAY_URL(id, m.year, m.month), {
         timeoutMs: 15000,
         // poong.today's site itself sends these when its own page loads this endpoint; added in
         // case the plain server-to-server request (no Referer/Origin) is what's getting blocked.
@@ -180,9 +256,12 @@ async function getPoongTodayAvgConcurrent(id) {
     year: r._month.year,
     month: r._month.month,
     ok: r.ok,
+    via: r.via || null,
     status: r.status,
     hasData: !!(r.data && Array.isArray(r.data.d)),
     error: r.error || null,
+    fetchError: r.fetchError || null,
+    httpsError: r.httpsError || null,
   }));
 
   for (const r of results) {
@@ -206,6 +285,10 @@ async function getPoongTodayAvgConcurrent(id) {
     debug,
   };
 }
+
+// Needs Node's https module (used as a fallback below), so this must run on Vercel's Node.js
+// serverless runtime rather than the Edge runtime.
+export const runtime = "nodejs";
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
