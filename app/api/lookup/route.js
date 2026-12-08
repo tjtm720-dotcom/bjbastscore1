@@ -19,9 +19,10 @@
 // (다시보기 VOD count ÷ 3개월 방송일수), clearly labeled as an estimate — the UI keeps it editable.
 
 const SOOP_DASHBOARD_URL = (id) => `https://api-channel.sooplive.com/v1.1/channel/${encodeURIComponent(id)}/dashboard`;
-const SOOP_VOD_URL = (id, category, startDate, endDate) =>
+const VOD_PER_PAGE = 60;
+const SOOP_VOD_URL = (id, category, startDate, endDate, page = 1) =>
   `https://api-channel.sooplive.com/v1.1/channel/${encodeURIComponent(id)}/vod/${category}` +
-  `?startDate=${startDate}&endDate=${endDate}&keyword=&orderBy=reg_date&perPage=60&page=1&field=title,contents,user_nick,user_id`;
+  `?startDate=${startDate}&endDate=${endDate}&keyword=&orderBy=reg_date&perPage=${VOD_PER_PAGE}&page=${page}&field=title,contents,user_nick,user_id`;
 const POONG_TODAY_URL = (id, year, month) =>
   `https://static.poong.today/bj/detail/get?id=${encodeURIComponent(id)}&year=${year}&month=${month}`;
 
@@ -41,11 +42,11 @@ const COMMON_HEADERS = {
   Accept: "application/json,text/plain,*/*",
 };
 
-async function fetchJson(url, { timeoutMs = 8000 } = {}) {
+async function fetchJson(url, { timeoutMs = 8000, headers = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { headers: COMMON_HEADERS, signal: controller.signal });
+    const res = await fetch(url, { headers: { ...COMMON_HEADERS, ...headers }, signal: controller.signal });
     if (!res.ok) return { ok: false, status: res.status, data: null };
     const text = await res.text();
     if (!text) return { ok: false, status: res.status, data: null };
@@ -93,33 +94,96 @@ async function getSoopDashboard(id) {
   };
 }
 
+// Fetches every page of a VOD category list within the date range (not just page 1), so the
+// item dates fully cover the 3-month window even for very active BJs with 60+ VODs in that span.
+// Capped at 5 pages (300 items) as a sanity limit — far more than any realistic 3-month volume.
+async function fetchAllVodItems(id, category, startDate, endDate) {
+  const first = await fetchJson(SOOP_VOD_URL(id, category, startDate, endDate, 1));
+  if (!first.ok || !first.data || !first.data.meta) return { ok: false, totalItems: null, items: [] };
+
+  const totalItems = Number.isFinite(first.data.meta.totalItems) ? first.data.meta.totalItems : null;
+  const items = Array.isArray(first.data.contents) ? first.data.contents.slice() : [];
+
+  const totalPages = totalItems ? Math.min(5, Math.ceil(totalItems / VOD_PER_PAGE)) : 1;
+  if (totalPages > 1) {
+    const rest = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, i) =>
+        fetchJson(SOOP_VOD_URL(id, category, startDate, endDate, i + 2))
+      )
+    );
+    for (const r of rest) {
+      if (r.ok && r.data && Array.isArray(r.data.contents)) items.push(...r.data.contents);
+    }
+  }
+
+  return { ok: true, totalItems, items };
+}
+
+function uniqueDates(items) {
+  const set = new Set();
+  for (const item of items) {
+    const d = item && item.regDate ? String(item.regDate).slice(0, 10) : null;
+    if (d) set.add(d);
+  }
+  return set;
+}
+
 async function getVodCounts(id) {
   const { startDate, endDate } = threeMonthDateRange();
   const [reviewRes, normalRes] = await Promise.all([
-    fetchJson(SOOP_VOD_URL(id, "review", startDate, endDate)),
-    fetchJson(SOOP_VOD_URL(id, "normal", startDate, endDate)),
+    fetchAllVodItems(id, "review", startDate, endDate),
+    fetchAllVodItems(id, "normal", startDate, endDate),
   ]);
 
-  const replayCount =
-    reviewRes.ok && reviewRes.data && reviewRes.data.meta && Number.isFinite(reviewRes.data.meta.totalItems)
-      ? reviewRes.data.meta.totalItems
-      : null;
-  const vodCount =
-    normalRes.ok && normalRes.data && normalRes.data.meta && Number.isFinite(normalRes.data.meta.totalItems)
-      ? normalRes.data.meta.totalItems
-      : null;
+  const replayCount = reviewRes.ok ? reviewRes.totalItems : null;
+  const vodCount = normalRes.ok ? normalRes.totalItems : null;
 
   if (replayCount === null && vodCount === null) return null;
-  return { replayCount, vodCount, startDate, endDate };
+
+  // Broadcast-day estimate derived straight from SOOP's own VOD lists: a broadcast day almost
+  // always leaves behind at least one VOD (an auto "다시보기" or a manually-edited "업로드 VOD"
+  // highlight), so the number of distinct calendar dates across both lists stands in for
+  // "최근 3개월 방송일수" without depending on the third-party poong.today service.
+  const reviewDates = reviewRes.ok ? uniqueDates(reviewRes.items) : new Set();
+  const normalDates = normalRes.ok ? uniqueDates(normalRes.items) : new Set();
+  const hasDateInfo = reviewDates.size > 0 || normalDates.size > 0;
+  const allDates = new Set([...reviewDates, ...normalDates]);
+
+  return {
+    replayCount,
+    vodCount,
+    startDate,
+    endDate,
+    estimatedBroadcastDays: hasDateInfo ? allDates.size : null,
+    replayRetainedDays: hasDateInfo ? reviewDates.size : null,
+  };
 }
 
 async function getPoongTodayAvgConcurrent(id) {
   const months = lastNMonths(3);
-  const results = await Promise.all(months.map((m) => fetchJson(POONG_TODAY_URL(id, m.year, m.month))));
+  const results = await Promise.all(
+    months.map((m) =>
+      fetchJson(POONG_TODAY_URL(id, m.year, m.month), {
+        timeoutMs: 15000,
+        // poong.today's site itself sends these when its own page loads this endpoint; added in
+        // case the plain server-to-server request (no Referer/Origin) is what's getting blocked.
+        headers: { Referer: "https://poong.today/", Origin: "https://poong.today" },
+      }).then((r) => ({ ...r, _month: m }))
+    )
+  );
 
   let sum = 0;
   let broadcastDays = 0;
   let anyOk = false;
+
+  const debug = results.map((r) => ({
+    year: r._month.year,
+    month: r._month.month,
+    ok: r.ok,
+    status: r.status,
+    hasData: !!(r.data && Array.isArray(r.data.d)),
+    error: r.error || null,
+  }));
 
   for (const r of results) {
     if (!r.ok || !r.data || !Array.isArray(r.data.d)) continue;
@@ -133,12 +197,13 @@ async function getPoongTodayAvgConcurrent(id) {
     }
   }
 
-  if (!anyOk) return null; // BJ not tracked by poong.today, or all requests failed
-  if (broadcastDays === 0) return { avgConcurrent: null, broadcastDays: 0 };
+  if (!anyOk) return { avgConcurrent: null, broadcastDays: null, _notFound: true, debug };
+  if (broadcastDays === 0) return { avgConcurrent: null, broadcastDays: 0, debug };
 
   return {
     avgConcurrent: Math.round((sum / broadcastDays) * 10) / 10,
     broadcastDays,
+    debug,
   };
 }
 
@@ -166,10 +231,20 @@ export async function GET(request) {
     );
   }
 
-  const broadcastDays3mo = poong ? poong.broadcastDays : null;
+  const poongFound = poong && !poong._notFound;
+
+  // Broadcast-day estimate: prefer SOOP's own VOD-list-derived figure (vod.estimatedBroadcastDays)
+  // over poong.today's, since it's sourced directly from SOOP and doesn't depend on a third-party
+  // service that may be unreachable. Fall back to poong.today only if the VOD-based figure is
+  // unavailable (e.g. SOOP's VOD API itself failed for this channel).
+  const vodBroadcastDays = vod && vod.estimatedBroadcastDays != null ? vod.estimatedBroadcastDays : null;
+  const broadcastDays3mo = vodBroadcastDays != null ? vodBroadcastDays : poongFound ? poong.broadcastDays : null;
+  const broadcastDaysSource = vodBroadcastDays != null ? "vod" : poongFound ? "poong" : null;
+
+  const replayRateNumerator = vod && vod.replayRetainedDays != null ? vod.replayRetainedDays : vod ? vod.replayCount : null;
   const replayRateEstimate =
-    vod && vod.replayCount !== null && broadcastDays3mo
-      ? Math.min(100, Math.round((vod.replayCount / broadcastDays3mo) * 100))
+    replayRateNumerator !== null && broadcastDays3mo
+      ? Math.min(100, Math.round((replayRateNumerator / broadcastDays3mo) * 100))
       : null;
 
   return Response.json({
@@ -180,17 +255,20 @@ export async function GET(request) {
     totalBroadTimeHours: dashboard.totalBroadTimeHours,
     firstBroadDate: dashboard.firstBroadDate,
     joinDate: dashboard.joinDate,
-    concurrent: poong
-      ? {
-          avgConcurrent: poong.avgConcurrent,
-          broadcastDays3mo: poong.broadcastDays,
-          source: "poong.today (제3자, 일별 최고 동접으로 추정되는 값의 평균 — SOOP 공식 평균 동접과 다를 수 있음)",
-        }
-      : {
-          avgConcurrent: null,
-          broadcastDays3mo: null,
-          source: "poong.today에서 데이터를 찾지 못했습니다 (등록되지 않은 채널이거나 활동이 적을 수 있음)",
-        },
+    concurrent: {
+      avgConcurrent: poongFound ? poong.avgConcurrent : null,
+      avgConcurrentSource: poongFound
+        ? "poong.today (제3자, 일별 최고 동접으로 추정되는 값의 평균 — SOOP 공식 평균 동접과 다를 수 있음)"
+        : "poong.today에서 데이터를 찾지 못했습니다 (등록되지 않은 채널이거나 활동이 적을 수 있음)",
+      broadcastDays3mo,
+      broadcastDaysSource:
+        broadcastDaysSource === "vod"
+          ? "확정 소스 기반 추정 · SOOP 공식 VOD(업로드 VOD·다시보기) 목록의 고유 날짜 수"
+          : broadcastDaysSource === "poong"
+          ? "추정 · poong.today 일별 기록"
+          : "방송일수를 추정하지 못했습니다. 직접 입력해주세요.",
+      debug: poong ? poong.debug : null,
+    },
     vod: vod
       ? {
           vodCount: vod.vodCount,
@@ -199,7 +277,9 @@ export async function GET(request) {
           replayRateEstimate,
           replayRateSource:
             replayRateEstimate !== null
-              ? "추정 · SOOP 공식 다시보기 개수 ÷ poong.today 추정 방송일수 — 실제 SOOP 유지율(방송일 기준 %) 산출식과 다를 수 있음"
+              ? broadcastDaysSource === "vod"
+                ? "추정 · SOOP 공식 VOD 목록에서 다시보기가 남아있는 날짜 수 ÷ 전체 방송일수(둘 다 SOOP VOD 목록 기준) — 실제 SOOP 유지율 산출식과는 다를 수 있음"
+                : "추정 · SOOP 공식 다시보기 개수 ÷ poong.today 추정 방송일수 — 실제 SOOP 유지율(방송일 기준 %) 산출식과 다를 수 있음"
               : "다시보기 개수는 확인했지만 방송일수 추정치가 없어 유지율은 계산하지 못했습니다.",
         }
       : {

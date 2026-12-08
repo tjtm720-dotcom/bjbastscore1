@@ -243,7 +243,11 @@ export default function Page() {
                       ? `${fmt(lookup.concurrent.broadcastDays3mo)}일`
                       : "-"}
                   </div>
-                  <div className="src">추정 · poong.today 기록 기준</div>
+                  <div className="src">
+                    {lookup.concurrent && lookup.concurrent.broadcastDaysSource
+                      ? lookup.concurrent.broadcastDaysSource
+                      : "추정 · poong.today 기록 기준"}
+                  </div>
                 </div>
                 <div className="fetched-item">
                   <div className="lbl">업로드 VOD (최근 3개월)</div>
@@ -615,10 +619,13 @@ export default function Page() {
             <span className="confidence fact">확정</span> 최근 3개월 &quot;업로드 VOD&quot; 개수: SOOP 공식 채널 VOD API(api-channel.sooplive.com)에서 실시간 조회 — 방송국 VOD 탭 표시 개수와 동일
           </li>
           <li>
-            <span className="confidence ref">참고</span> 평균 동접·최근 3개월 방송일수: poong.today의 일별 기록을 바탕으로 이 사이트가 자체 계산한 추정치
+            <span className="confidence ref">참고</span> 평균 동접: poong.today의 일별 기록을 바탕으로 이 사이트가 자체 계산한 추정치(제3자 서비스 장애 시 데이터 없음)
           </li>
           <li>
-            <span className="confidence ref">참고</span> 다시보기 유지율: SOOP 공식 &quot;다시보기&quot; 개수를 poong.today 추정 방송일수로 나눈 값으로, 실제 SOOP 유지율 산출식(방송일 기준 %)과 다를 수 있습니다.
+            <span className="confidence ref">참고</span> 최근 3개월 방송일수: 1순위로 SOOP 공식 VOD(업로드 VOD·다시보기) 목록에 등장하는 고유 날짜 수를 사용하고, SOOP VOD 조회 자체가 실패한 경우에만 poong.today 기록으로 대체합니다.
+          </li>
+          <li>
+            <span className="confidence ref">참고</span> 다시보기 유지율: SOOP 공식 &quot;다시보기&quot;가 남아있는 날짜 수를 위 방송일수로 나눈 값으로, 실제 SOOP 유지율 산출식(방송일 기준 %)과 다를 수 있습니다.
           </li>
           <li>
             <span className="confidence ref">참고</span> 구간별 점수표·가산점 배점은 SOOP이 게시한 점수표 자료를 근거로 반영했으며, 세부 수치가 개편되었을 수 있습니다.
